@@ -3,7 +3,7 @@ import { saveAs } from "file-saver";
 import { parseXML, dirOfEntry, alignNum, fixPath } from "./util";
 
 async function main() {
-  document.getElementById("ver").innerText = "[v0.2.8]";
+  document.getElementById("ver").innerText = "[v0.2.9]";
   document.querySelector("#file").addEventListener("change", async function (evt) {
     const files = (<HTMLInputElement>evt.target).files;
     Array.from(files).forEach((t, i) => myLog(`Waiting ${t.name} ....`, `_${i}`));
@@ -44,19 +44,42 @@ async function handleEpub(file: File, id: string) {
     return -1;
   }
   var opfObj = parseXML(opfXML);
+  var opfDir = dirOfEntry(opfFile.filename);
   var pageList = opfObj.package.spine.itemref.map(a => {
-    return opfObj.package.manifest.item.filter(b => b['@_id'] === a['@_idref']).pop()["@_href"];
+    var href = opfObj.package.manifest.item.filter(b => b['@_id'] === a['@_idref']).pop()["@_href"];
+    return fixPath([opfDir, href].filter(i => i).join("/"));
   });
 
 
   myLog("Looking into ncx file", id);
-  var ncxFile = entries.find(entry => entry.filename.match(/.+\.ncx/i));
-  var ncxPath = ncxFile.filename.split("/").slice(0, -1).join("/");
-  var ncxXML = await ncxFile.getData(new zip.TextWriter());
-  var ncxObj = parseXML(ncxXML);
-  var pageList2 = ncxObj?.ncx?.navMap?.navPoint?.map ?
-    ncxObj?.ncx?.navMap?.navPoint?.map(i => fixPath([ncxPath, i.content?.["@_src"]].join("/"))) :
-    []
+  // NCX 不一定是 .ncx 扩展名（例如本例是 xml/vol.nav），
+  // 优先通过 OPF manifest 的 media-type / spine 的 toc 属性定位
+  var manifestItems: any[] = [].concat(opfObj.package.manifest.item || []);
+  var tocId = opfObj.package.spine?.["@_toc"];
+  var ncxItem = manifestItems.find(b => b["@_media-type"] === "application/x-dtbncx+xml")
+    || (tocId ? manifestItems.find(b => b["@_id"] === tocId) : undefined);
+  var ncxFile = ncxItem
+    ? entries.find(entry => entry.filename ===
+        fixPath([opfDir, ncxItem["@_href"]].filter(i => i).join("/")))
+    : undefined;
+  if (!ncxFile) ncxFile = entries.find(entry => entry.filename.match(/.+\.ncx/i));
+
+  var pageList2: string[] = [];
+  if (ncxFile) {
+    try {
+      var ncxPath = ncxFile.filename.split("/").slice(0, -1).join("/");
+      var ncxXML = await ncxFile.getData(new zip.TextWriter());
+      var ncxObj = parseXML(ncxXML);
+      pageList2 = ncxObj?.ncx?.navMap?.navPoint?.map ?
+        ncxObj?.ncx?.navMap?.navPoint?.map(i => fixPath([ncxPath, i.content?.["@_src"]].join("/"))) :
+        [];
+    } catch (err) {
+      console.error(err);
+      myLog(`⚠️ Can't parse navigation file, using spine order instead.`, id);
+    }
+  } else {
+    myLog(`No navigation (NCX) file found, using spine order.`, id);
+  }
 
 
   pageList = pageList.length > pageList2.length ? pageList : pageList2;
@@ -108,9 +131,9 @@ async function handleEpub(file: File, id: string) {
   }
   await Promise.all(promiseList);
   myLog(`building [${epubname}.cbz], it will auto download after building finish...`, id);
-  writer.close();
-  reader.close();
-  saveAs(blobWriter.getData(), `${epubname}.cbz`);
+  await writer.close();
+  await reader.close();
+  saveAs(await blobWriter.getData(), `${epubname}.cbz`);
 }
 
 function myLog(str: string, slot: string) {
