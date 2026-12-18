@@ -2,18 +2,9 @@ import * as zip from "@zip.js/zip.js";
 import { saveAs } from "file-saver";
 import { parseXML, dirOfEntry, alignNum, fixPath } from "./util";
 
-async function main() {
-  document.getElementById("ver").innerText = "[v0.2.9]";
-  document.querySelector("#file").addEventListener("change", async function (evt) {
-    const files = (<HTMLInputElement>evt.target).files;
-    Array.from(files).forEach((t, i) => myLog(`Waiting ${t.name} ....`, `_${i}`));
-    for (let i = 0; i < files.length; i++) {
-      await handleEpub(files[i], `_${i}`);
-    }
-  })
-}
+type LogFn = (str: string, slot: string) => void;
 
-async function handleEpub(file: File, id: string) {
+export async function handleEpub(file: File, id: string, myLog: LogFn) {
   var epubname = file.name.split(".").slice(0, -1).join(".");
   var reader = new zip.ZipReader(new zip.BlobReader(file));
 
@@ -135,15 +126,3 @@ async function handleEpub(file: File, id: string) {
   await reader.close();
   saveAs(await blobWriter.getData(), `${epubname}.cbz`);
 }
-
-function myLog(str: string, slot: string) {
-  var elm = document.querySelector("#" + slot);
-  if (!elm) {
-    elm = document.createElement("div");
-    elm.setAttribute("id", slot);
-    document.querySelector("#log").append(elm);
-  }
-  elm.innerHTML = "<p>" + str + "</p>"
-}
-
-main();
