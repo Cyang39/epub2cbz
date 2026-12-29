@@ -5,9 +5,20 @@ import { parseXML, dirOfEntry, alignNum, fixPath } from "./util";
 type LogFn = (str: string, slot: string) => void;
 
 export async function handleEpub(file: File, id: string, myLog: LogFn) {
-  var epubname = file.name.split(".").slice(0, -1).join(".");
-  var reader = new zip.ZipReader(new zip.BlobReader(file));
+  const reader = new zip.ZipReader(new zip.BlobReader(file));
+  try {
+    return await convertEpub(file, id, myLog, reader);
+  } catch (err) {
+    console.error(err);
+    myLog(`❌ Error: Failed to convert [${file.name}]. Please press F12 to check console.`, id);
+    return -1;
+  } finally {
+    await reader.close();
+  }
+}
 
+async function convertEpub(file: File, id: string, myLog: LogFn, reader: zip.ZipReader<Blob>) {
+  var epubname = file.name.split(".").slice(0, -1).join(".");
   var entries: any[];
   try {
     entries = await reader.getEntries();
@@ -19,6 +30,7 @@ export async function handleEpub(file: File, id: string, myLog: LogFn) {
 
   if (!entries.length) {
     myLog(`❌ Error: [${file.name}] is an empty epub file.`, id);
+    return -1;
   }
 
 
@@ -36,8 +48,11 @@ export async function handleEpub(file: File, id: string, myLog: LogFn) {
   }
   var opfObj = parseXML(opfXML);
   var opfDir = dirOfEntry(opfFile.filename);
-  var pageList = opfObj.package.spine.itemref.map(a => {
-    var href = opfObj.package.manifest.item.filter(b => b['@_id'] === a['@_idref']).pop()["@_href"];
+  // fast-xml-parser returns an object instead of an array for a single element.
+  var manifestItems: any[] = [].concat(opfObj.package.manifest.item || []);
+  var itemRefs: any[] = [].concat(opfObj.package.spine.itemref);
+  var pageList = itemRefs.map(a => {
+    var href = manifestItems.find(b => b['@_id'] === a['@_idref'])["@_href"];
     return fixPath([opfDir, href].filter(i => i).join("/"));
   });
 
@@ -45,7 +60,6 @@ export async function handleEpub(file: File, id: string, myLog: LogFn) {
   myLog("Looking into ncx file", id);
   // NCX 不一定是 .ncx 扩展名（例如本例是 xml/vol.nav），
   // 优先通过 OPF manifest 的 media-type / spine 的 toc 属性定位
-  var manifestItems: any[] = [].concat(opfObj.package.manifest.item || []);
   var tocId = opfObj.package.spine?.["@_toc"];
   var ncxItem = manifestItems.find(b => b["@_media-type"] === "application/x-dtbncx+xml")
     || (tocId ? manifestItems.find(b => b["@_id"] === tocId) : undefined);
@@ -91,8 +105,9 @@ export async function handleEpub(file: File, id: string, myLog: LogFn) {
       }
     }
   } catch (err) {
-    myLog(`❌ Error: Something wrong during getting Image List. Please press F12 to check console.`, id);
+    myLog(`❌ Error: Failed to get the image list for [${file.name}]. Please press F12 to check console.`, id);
     console.error(err);
+    return -1;
   }
 
 
@@ -104,25 +119,20 @@ export async function handleEpub(file: File, id: string, myLog: LogFn) {
   var blobWriter = new zip.BlobWriter("application/x-cbz");
   var writer = new zip.ZipWriter(blobWriter);
 
-  var promiseList = [];
-  var maxNum = 0;
-  for (var i = 0; i < imageList.length; i++) {
-    var imgEntry = entries.find(entry => entry.filename === imageList[i]);
-    var ext = imgEntry.filename.split(".").pop();
-    var promise = new Promise<void>(function(resolve, reject) {
-      var _i = i;
-      imgEntry.getData(new zip.BlobWriter(`image/${ext.toLocaleLowerCase()}`)).then(imgBlob => {
-        writer.add(`${alignNum(_i, imageList.length)}.${ext}`, new zip.BlobReader(imgBlob)).then(() => {
-          myLog(`Processing [${file.name}]: ${maxNum++}/${imageList.length}`, id);
-          resolve();
-        })
-      })
-    })
-    promiseList.push(promise);
+  let completed = 0;
+  // Finish all reads before closing this book, even if one image fails.
+  const results = await Promise.allSettled(imageList.map(async (path, i) => {
+    const imgEntry = entries.find(entry => entry.filename === path);
+    if (!imgEntry) throw new Error(`Missing image: ${path}`);
+    const ext = imgEntry.filename.split(".").pop();
+    const imgBlob = await imgEntry.getData(new zip.BlobWriter(`image/${ext.toLocaleLowerCase()}`));
+    await writer.add(`${alignNum(i, imageList.length)}.${ext}`, new zip.BlobReader(imgBlob));
+    myLog(`Processing [${file.name}]: ${++completed}/${imageList.length}`, id);
+  }));
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
   }
-  await Promise.all(promiseList);
   myLog(`building [${epubname}.cbz], it will auto download after building finish...`, id);
   await writer.close();
-  await reader.close();
   saveAs(await blobWriter.getData(), `${epubname}.cbz`);
 }
